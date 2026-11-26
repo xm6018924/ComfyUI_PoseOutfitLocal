@@ -9,6 +9,7 @@ locally; the prompt wording follows the cloud template captured in the
 workflow itself.
 """
 
+import json
 import os
 
 import numpy as np
@@ -45,21 +46,114 @@ DEFAULT_NEGATIVE = (
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 
+# ── AI 服装库（可选）：下拉里直接列出素材库里的整套服装，不必先拷进 ComfyUI/input ──
+LIBRARY_ENV = "BSAI_OUTFIT_LIBRARY"          # 想换库时设这个环境变量即可
+LIBRARY_PREFIX = "lib:"                      # 下拉值前缀，避免和 input 里的同名文件混淆
+WEB_PREFIX = "web:"                          # custom_nodes\BSAI-Qwen-Prompt-Enhancer\web 下的图
+INCLUDE_THUMBS_ENV = "BSAI_OUTFIT_INCLUDE_THUMBS"   # 设 0 才跳过 *_thumbnails，默认全扫
+_DEFAULT_LIBRARY_ROOTS = (
+    r"C:\BSAI\AI资料\素材库离线版带网页预览\AI服装",
+)
+_CUSTOM_NODES_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_LIB_CACHE = {"root": None, "mtime": None, "names": ()}
+_WEB_CACHE = {"root": None, "mtime": None, "names": ()}
+
+
+def _library_root():
+    """服装库根目录：环境变量 > BSAI 服装墙的配置 > 内置默认路径。"""
+    env = os.environ.get(LIBRARY_ENV, "").strip()
+    if env and os.path.isdir(env):
+        return os.path.normpath(env)
+    cfg = os.path.join(_CUSTOM_NODES_DIR, "BSAI-Qwen-Prompt-Enhancer", "clothing_library.json")
+    try:
+        with open(cfg, "r", encoding="utf-8") as f:
+            root = str(json.load(f).get("root", "") or "").strip()
+        if root and os.path.isdir(root):
+            return os.path.normpath(root)
+    except Exception:
+        pass
+    for root in _DEFAULT_LIBRARY_ROOTS:
+        if os.path.isdir(root):
+            return root
+    return ""
+
+
+def _library_image_names():
+    """服装库里的图片，返回 "lib:<相对路径>"；目录没变就复用缓存。"""
+    root = _library_root()
+    if not root:
+        return []
+    try:
+        mtime = os.stat(root).st_mtime_ns
+    except OSError:
+        mtime = None
+    if _LIB_CACHE["root"] == root and _LIB_CACHE["mtime"] == mtime:
+        return list(_LIB_CACHE["names"])
+    names = []
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for fn in filenames:
+            if fn.lower().endswith(_IMAGE_EXTS) and not fn.startswith("."):
+                rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+                names.append(LIBRARY_PREFIX + rel)
+    names.sort()
+    _LIB_CACHE.update(root=root, mtime=mtime, names=tuple(names))
+    return list(names)
+
+
+def _reload_library_cache():
+    _LIB_CACHE.update(root=None, mtime=None, names=())
+    _WEB_CACHE.update(root=None, mtime=None, names=())
+
+
+def _web_root():
+    root = os.path.join(_CUSTOM_NODES_DIR, "BSAI-Qwen-Prompt-Enhancer", "web")
+    return root if os.path.isdir(root) else ""
+
+
+def _web_image_names():
+    """BSAI-Qwen-Prompt-Enhancer\\web 下**所有子文件夹**的图片，返回 "web:<相对路径>"。
+
+    含 *_thumbnails（默认就扫，和下拉里的普通文件一样能选）；不想要缩略图时设
+    BSAI_OUTFIT_INCLUDE_THUMBS=0，就会跳过 *_thumbnails 目录只列其余图片。
+    """
+    root = _web_root()
+    if not root:
+        return []
+    include_thumbs = os.environ.get(INCLUDE_THUMBS_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+    try:
+        mtime = os.stat(root).st_mtime_ns
+    except OSError:
+        mtime = None
+    if (_WEB_CACHE["root"] == root and _WEB_CACHE["mtime"] == mtime
+            and _WEB_CACHE.get("thumbs") == include_thumbs):
+        return list(_WEB_CACHE["names"])
+    names = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        if not include_thumbs:
+            dirnames[:] = [d for d in dirnames if not d.lower().endswith("thumbnails")]
+        for fn in filenames:
+            if fn.lower().endswith(_IMAGE_EXTS) and not fn.startswith("."):
+                rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+                names.append(WEB_PREFIX + rel)
+    names.sort()
+    _WEB_CACHE.update(root=root, mtime=mtime, names=tuple(names), thumbs=include_thumbs)
+    return list(names)
+
 
 def _input_image_names():
-    """Every image in ComfyUI/input, with the no-change placeholder first."""
+    """下拉取值来源：input 相对名 + AI 服装库 "lib:" + BSAI 插件 web "web:"，占位符最前。"""
     try:
         root = folder_paths.get_input_directory()
     except Exception:
         root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "input")
-    names = []
+    input_names = []
     if os.path.isdir(root):
         for dirpath, _dirnames, filenames in os.walk(root):
             for fn in filenames:
                 if fn.lower().endswith(_IMAGE_EXTS):
                     rel = os.path.relpath(os.path.join(dirpath, fn), root)
-                    names.append(rel.replace(os.sep, "/"))
-    names = sorted(names)
+                    input_names.append(rel.replace(os.sep, "/"))
+    names = _library_image_names() + _web_image_names() + sorted(input_names)
     if GARMENT_PLACEHOLDER not in names:
         names.insert(0, GARMENT_PLACEHOLDER)
     return names or [GARMENT_PLACEHOLDER]
@@ -76,12 +170,19 @@ def _blank_image(size=512):
 
 
 def _load_image_tensor(name):
-    path = name
-    if not os.path.isabs(path):
+    raw = str(name or "").strip()
+    if raw.startswith(LIBRARY_PREFIX):
+        path = os.path.join(_library_root(), raw[len(LIBRARY_PREFIX):].replace("/", os.sep))
+    elif raw.startswith(WEB_PREFIX):
+        path = os.path.join(_web_root(), raw[len(WEB_PREFIX):].replace("/", os.sep))
+    elif os.path.isabs(raw):
+        path = raw
+    else:
+        path = raw
         try:
-            path = folder_paths.get_annotated_filepath(name)
+            path = folder_paths.get_annotated_filepath(raw)
         except Exception:
-            path = os.path.join(folder_paths.get_input_directory(), name)
+            path = os.path.join(folder_paths.get_input_directory(), raw)
     if not os.path.isfile(path):
         raise ValueError(f"Garment image not found: {name}")
     with Image.open(path) as source:

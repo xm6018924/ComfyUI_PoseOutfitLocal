@@ -26,6 +26,17 @@ VNCCS / Fisher-Pose / PoseGenerator / Ares Workbench / Costume-Gallery / PoseAtl
   “换成 <image 3> 服装”两版。
 - 提示词干预：`enabled` 关闭时只透传上游指令；`avoid` 为空时使用默认负面词。
 
+## 服装参考图从哪来（三个来源合并进同一个下拉）
+
+| 取值形式 | 来源 |
+|---|---|
+| `xxx.jpg` / `子目录/xxx.png` | `ComfyUI/input`（相对名，老工作流的值照旧可用） |
+| `lib:SXY-0099.webp` | AI 服装库：`BSAI_OUTFIT_LIBRARY` 环境变量 > `BSAI-Qwen-Prompt-Enhancer/clothing_library.json` 的 `root` > 默认 `C:\BSAI\AI资料\素材库离线版带网页预览\AI服装` |
+| `web:<相对路径>` | `custom_nodes\BSAI-Qwen-Prompt-Enhancer\web` 下**所有子文件夹**（默认含 `*_thumbnails`；设 `BSAI_OUTFIT_INCLUDE_THUMBS=0` 可跳过缩略图） |
+
+来源按 库 → web → input 顺序排列，`不换装-保持原服饰.png` 固定第一项。目录内容变化后
+按目录 mtime 自动重新扫描，无需重启。
+
 ## 安装
 
 放到 `ComfyUI/custom_nodes/ComfyUI_PoseOutfitLocal`，重启 ComfyUI 即可（无需额外依赖）。
